@@ -8,6 +8,8 @@ import { JoinPage } from './pages/JoinPage.tsx'
 import { LoginPage } from './pages/LoginPage.tsx'
 import { MemberPage } from './pages/MemberPage.tsx'
 import { ModerationPage } from './pages/ModerationPage.tsx'
+import { AdminPage } from './pages/AdminPage.tsx'
+import { OnboardingPage } from './pages/OnboardingPage.tsx'
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
@@ -23,10 +25,12 @@ createRoot(document.getElementById('root')!).render(
       <Routes>
         <Route path="/" element={<App />} />
         <Route path="/join" element={<JoinPage />} />
+        <Route path="/onboarding" element={<OnboardingPage />} />
         <Route path="/login" element={<LoginPage />} />
         <Route path="/member" element={<MemberPage />} />
         <Route path="/discover" element={<DiscoverPage />} />
         <Route path="/moderation" element={<ModerationPage />} />
+        <Route path="/admin" element={<AdminPage />} />
         <Route
           path="*"
           element={

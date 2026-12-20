@@ -11,8 +11,12 @@ import {
   saveMemberProfile,
 } from '../api/account.ts'
 import type { MemberAccount, MemberProfile, PartnerPreferences } from '../../shared/api.ts'
+import { LanguageField } from '../components/LanguageField.tsx'
+import { LocationFields } from '../components/LocationFields.tsx'
+import { educationOptions, professionOptions } from '../data/profileOptions.ts'
 
 type EditableProfile = Omit<MemberProfile, 'visibility'>
+type EditableTextField = Exclude<keyof EditableProfile, 'age'>
 
 interface PartnerPreferencesDraft {
   ageMin: string
@@ -23,6 +27,7 @@ interface PartnerPreferencesDraft {
 }
 
 const emptyProfile: EditableProfile = {
+  age: null,
   city: '',
   state: '',
   education: '',
@@ -42,6 +47,7 @@ const defaultPreferences: PartnerPreferencesDraft = {
 
 function editableProfile(profile: MemberProfile): EditableProfile {
   return {
+    age: profile.age,
     city: profile.city,
     state: profile.state,
     education: profile.education,
@@ -87,6 +93,10 @@ export function MemberPage() {
     Promise.all([getCurrentAccount(), getPartnerPreferences()])
       .then(([currentAccount, currentPreferences]) => {
         if (active) {
+          if (!currentAccount.onboardingComplete) {
+            navigate('/onboarding', { replace: true })
+            return
+          }
           setAccount(currentAccount)
           setProfile(editableProfile(currentAccount.profile))
           setPreferences(preferencesDraft(currentPreferences))
@@ -243,8 +253,15 @@ export function MemberPage() {
     }
   }
 
-  function updateField(field: keyof EditableProfile, value: string) {
+  function updateField(field: EditableTextField, value: string) {
     setProfile((currentProfile) => ({ ...currentProfile, [field]: value }))
+  }
+
+  function updateAge(value: string) {
+    const age = value === '' ? null : Number(value)
+    if (age === null || (Number.isInteger(age) && age >= 18 && age <= 100)) {
+      setProfile((currentProfile) => ({ ...currentProfile, age }))
+    }
   }
 
   function updatePreferenceField(field: keyof PartnerPreferencesDraft, value: string) {
@@ -275,7 +292,10 @@ export function MemberPage() {
           <span className="member-email">{account.email}</span>
           <Link className="button button-outline button-small" to="/discover">Discover</Link>
           {account.isModerator && (
-            <Link className="button button-outline button-small" to="/moderation">Moderation</Link>
+            <>
+              <Link className="button button-outline button-small" to="/admin">Admin</Link>
+              <Link className="button button-outline button-small" to="/moderation">Reports</Link>
+            </>
           )}
           <button
             className="button button-outline button-small"
@@ -309,53 +329,65 @@ export function MemberPage() {
 
         <form className="profile-form" onSubmit={handleSave}>
           <div className="profile-field">
-            <label htmlFor="profile-city">City</label>
-            <input
-              autoComplete="address-level2"
-              id="profile-city"
-              maxLength={100}
-              onChange={(event) => updateField('city', event.currentTarget.value)}
-              value={profile.city}
-            />
+            <label htmlFor="profile-age">Age</label>
+            <div className="age-range-controls">
+              <input
+                aria-label="Age slider"
+                max={100}
+                min={18}
+                onChange={(event) => updateAge(event.currentTarget.value)}
+                type="range"
+                value={profile.age ?? 18}
+              />
+              <input
+                id="profile-age"
+                max={100}
+                min={18}
+                onChange={(event) => updateAge(event.currentTarget.value)}
+                type="number"
+                value={profile.age ?? ''}
+              />
+            </div>
+            <p className="auth-hint">Age only; do not enter your date of birth. Age verification is not active yet.</p>
           </div>
-          <div className="profile-field">
-            <label htmlFor="profile-state">State</label>
-            <input
-              autoComplete="address-level1"
-              id="profile-state"
-              maxLength={50}
-              onChange={(event) => updateField('state', event.currentTarget.value)}
-              value={profile.state}
-            />
-          </div>
+          <LocationFields
+            city={profile.city}
+            onCityChange={(value) => updateField('city', value)}
+            onStateChange={(value) => updateField('state', value)}
+            state={profile.state}
+          />
           <div className="profile-field">
             <label htmlFor="profile-education">Education</label>
             <input
               id="profile-education"
+              list="education-options"
               maxLength={120}
               onChange={(event) => updateField('education', event.currentTarget.value)}
+              placeholder="Choose a suggestion or enter your own"
               value={profile.education}
             />
+            <datalist id="education-options">
+              {educationOptions.map((option) => <option key={option} value={option} />)}
+            </datalist>
           </div>
           <div className="profile-field">
             <label htmlFor="profile-profession">Profession</label>
             <input
               id="profile-profession"
+              list="profession-options"
               maxLength={120}
               onChange={(event) => updateField('profession', event.currentTarget.value)}
+              placeholder="Choose a category or enter your own title"
               value={profile.profession}
             />
+            <datalist id="profession-options">
+              {professionOptions.map((option) => <option key={option} value={option} />)}
+            </datalist>
           </div>
-          <div className="profile-field profile-field-wide">
-            <label htmlFor="profile-languages">Languages</label>
-            <input
-              id="profile-languages"
-              maxLength={200}
-              onChange={(event) => updateField('languages', event.currentTarget.value)}
-              placeholder="For example: English, Hindi"
-              value={profile.languages}
-            />
-          </div>
+          <LanguageField
+            onChange={(value) => updateField('languages', value)}
+            value={profile.languages}
+          />
           <div className="profile-field profile-field-wide">
             <label htmlFor="profile-interests">Interests</label>
             <input
@@ -426,27 +458,47 @@ export function MemberPage() {
           <form className="profile-form" onSubmit={handleSavePreferences}>
             <div className="profile-field">
               <label htmlFor="preferences-age-min">Minimum age</label>
-              <input
-                id="preferences-age-min"
-                max={100}
-                min={18}
-                onChange={(event) => updatePreferenceField('ageMin', event.currentTarget.value)}
-                required
-                type="number"
-                value={preferences.ageMin}
-              />
+              <div className="age-range-controls">
+                <input
+                  aria-label="Minimum age slider"
+                  max={100}
+                  min={18}
+                  onChange={(event) => updatePreferenceField('ageMin', event.currentTarget.value)}
+                  type="range"
+                  value={preferences.ageMin}
+                />
+                <input
+                  id="preferences-age-min"
+                  max={100}
+                  min={18}
+                  onChange={(event) => updatePreferenceField('ageMin', event.currentTarget.value)}
+                  required
+                  type="number"
+                  value={preferences.ageMin}
+                />
+              </div>
             </div>
             <div className="profile-field">
               <label htmlFor="preferences-age-max">Maximum age</label>
-              <input
-                id="preferences-age-max"
-                max={100}
-                min={18}
-                onChange={(event) => updatePreferenceField('ageMax', event.currentTarget.value)}
-                required
-                type="number"
-                value={preferences.ageMax}
-              />
+              <div className="age-range-controls">
+                <input
+                  aria-label="Maximum age slider"
+                  max={100}
+                  min={18}
+                  onChange={(event) => updatePreferenceField('ageMax', event.currentTarget.value)}
+                  type="range"
+                  value={preferences.ageMax}
+                />
+                <input
+                  id="preferences-age-max"
+                  max={100}
+                  min={18}
+                  onChange={(event) => updatePreferenceField('ageMax', event.currentTarget.value)}
+                  required
+                  type="number"
+                  value={preferences.ageMax}
+                />
+              </div>
             </div>
             <div className="profile-field profile-field-wide">
               <label htmlFor="preferences-locations">Preferred locations</label>

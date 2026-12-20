@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { loginAccount } from '../api/account.ts'
 import { AuthLayout } from '../components/AuthLayout.tsx'
+import { PasswordField } from '../components/PasswordField.tsx'
 
 export function LoginPage() {
   const navigate = useNavigate()
@@ -16,8 +17,8 @@ export function LoginPage() {
     setIsSubmitting(true)
 
     try {
-      await loginAccount({ email, password })
-      navigate('/member', { replace: true })
+      const account = await loginAccount({ email, password })
+      navigate(account.onboardingComplete ? '/member' : '/onboarding', { replace: true })
     } catch (requestError) {
       setError(
         requestError instanceof Error
@@ -48,18 +49,15 @@ export function LoginPage() {
             value={email}
           />
         </div>
-        <div className="auth-field">
-          <label htmlFor="login-password">Password</label>
-          <input
-            id="login-password"
-            autoComplete="current-password"
-            maxLength={128}
-            onChange={(event) => setPassword(event.currentTarget.value)}
-            required
-            type="password"
-            value={password}
-          />
-        </div>
+        <PasswordField
+          autoComplete="current-password"
+          id="login-password"
+          label="Password"
+          maxLength={128}
+          onChange={setPassword}
+          required
+          value={password}
+        />
         {error && <p className="auth-error" role="alert">{error}</p>}
         <button className="button button-primary auth-submit" disabled={isSubmitting} type="submit">
           {isSubmitting ? 'Signing in…' : 'Sign in'}

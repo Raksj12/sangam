@@ -17,11 +17,13 @@ if (originalModeratorEmails === undefined) {
 let server: Server
 let baseUrl: string
 let sessionCookie = ''
+let moderatorSessionCookie = ''
 
 function hasMemberAccount(value: unknown): value is {
   user: {
     email: string
     emailVerified: boolean
+    onboardingComplete: boolean
     isModerator: boolean
     isDiscoverable: boolean
     profile: { visibility: string }
@@ -37,6 +39,8 @@ function hasMemberAccount(value: unknown): value is {
     typeof value.user.email === 'string' &&
     'emailVerified' in value.user &&
     typeof value.user.emailVerified === 'boolean' &&
+    'onboardingComplete' in value.user &&
+    typeof value.user.onboardingComplete === 'boolean' &&
     'isModerator' in value.user &&
     typeof value.user.isModerator === 'boolean' &&
     'isDiscoverable' in value.user &&
@@ -53,6 +57,7 @@ function hasDiscoverableMembers(value: unknown): value is {
   members: Array<{
     id: string
     displayName: string
+    age: number | null
     city: string
     state: string
     education: string
@@ -75,6 +80,8 @@ function hasDiscoverableMembers(value: unknown): value is {
         typeof member.id === 'string' &&
         'displayName' in member &&
         typeof member.displayName === 'string' &&
+        'age' in member &&
+        (member.age === null || typeof member.age === 'number') &&
         'city' in member &&
         typeof member.city === 'string' &&
         'state' in member &&
@@ -302,6 +309,7 @@ test('profile updates require a session and remain private', async () => {
       origin: 'http://localhost:5173',
     },
     body: JSON.stringify({
+      age: 34,
       city: 'Seattle',
       state: 'Washington',
       education: 'University',
@@ -337,6 +345,97 @@ test('profile updates require a session and remain private', async () => {
     }),
   })
   assert.equal(invalidProfile.status, 400)
+})
+
+test('onboarding requires core profile fields and stores optional answers privately', async () => {
+  const resetProfile = await fetch(`${baseUrl}/api/profile`, {
+    method: 'PUT',
+    headers: {
+      'content-type': 'application/json',
+      cookie: sessionCookie,
+      origin: 'http://localhost:5173',
+    },
+    body: JSON.stringify({
+      age: null,
+      city: '',
+      state: '',
+      education: '',
+      profession: '',
+      languages: '',
+      interests: '',
+      bio: '',
+    }),
+  })
+  assert.equal(resetProfile.status, 200)
+
+  const incomplete = await fetch(`${baseUrl}/api/onboarding/complete`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      cookie: sessionCookie,
+      origin: 'http://localhost:5173',
+    },
+    body: JSON.stringify({ answers: [] }),
+  })
+  assert.equal(incomplete.status, 400)
+  assert.deepEqual((await incomplete.json() as { missingFields: string[] }).missingFields, [
+    'age',
+    'city',
+    'state',
+    'education',
+    'profession',
+    'languages',
+  ])
+
+  const savedProfile = await fetch(`${baseUrl}/api/profile`, {
+    method: 'PUT',
+    headers: {
+      'content-type': 'application/json',
+      cookie: sessionCookie,
+      origin: 'http://localhost:5173',
+    },
+    body: JSON.stringify({
+      age: 34,
+      city: 'Seattle',
+      state: 'Washington',
+      education: 'Bachelor’s degree',
+      profession: 'Engineer',
+      languages: 'English; Hindi',
+      interests: '',
+      bio: '',
+    }),
+  })
+  assert.equal(savedProfile.status, 200)
+
+  const completed = await fetch(`${baseUrl}/api/onboarding/complete`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      cookie: sessionCookie,
+      origin: 'http://localhost:5173',
+    },
+    body: JSON.stringify({
+      answers: [
+        { questionId: 'good-weekend', answer: 'A slow morning and a hike.' },
+        { questionId: 'meaningful-tradition', answer: '' },
+      ],
+    }),
+  })
+  assert.equal(completed.status, 200)
+  assert.deepEqual(await completed.json(), { onboardingComplete: true })
+
+  const account = await fetch(`${baseUrl}/api/me`, { headers: { cookie: sessionCookie } })
+  const accountPayload: unknown = await account.json()
+  assert.ok(hasMemberAccount(accountPayload))
+  assert.equal(accountPayload.user.onboardingComplete, true)
+
+  const storedAnswer = database
+    .prepare('SELECT answer, share_with_discovery FROM member_prompt_answers WHERE question_id = ?')
+    .get('good-weekend') as { answer: string; share_with_discovery: number }
+  assert.deepEqual(storedAnswer, {
+    answer: 'A slow morning and a hike.',
+    share_with_discovery: 0,
+  })
 })
 
 test('discovery and blocking are authenticated, opt-in, and privacy-limited', async () => {
@@ -414,6 +513,7 @@ test('discovery and blocking are authenticated, opt-in, and privacy-limited', as
       origin: 'http://localhost:5173',
     },
     body: JSON.stringify({
+      age: 29,
       city: 'Portland',
       state: 'Oregon',
       education: 'College',
@@ -424,6 +524,17 @@ test('discovery and blocking are authenticated, opt-in, and privacy-limited', as
     }),
   })
   assert.equal(updateSecondProfile.status, 200)
+
+  const completeSecondOnboarding = await fetch(`${baseUrl}/api/onboarding/complete`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      cookie: secondCookie,
+      origin: 'http://localhost:5173',
+    },
+    body: JSON.stringify({ answers: [] }),
+  })
+  assert.equal(completeSecondOnboarding.status, 200)
 
   const searchPrivateProfile = await fetch(`${baseUrl}/api/discover?q=Portland`, {
     headers: { cookie: sessionCookie },
@@ -546,11 +657,11 @@ test('discovery and blocking are authenticated, opt-in, and privacy-limited', as
   assert.equal(moderatorRegistration.status, 201)
   assert.ok(hasMemberAccount(moderatorPayload))
   assert.equal(moderatorPayload.user.isModerator, true)
-  const moderatorCookie = moderatorRegistration.headers.get('set-cookie')?.split(';')[0] ?? ''
-  assert.match(moderatorCookie, /^sangam_session=/)
+  moderatorSessionCookie = moderatorRegistration.headers.get('set-cookie')?.split(';')[0] ?? ''
+  assert.match(moderatorSessionCookie, /^sangam_session=/)
 
   const moderatorQueue = await fetch(`${baseUrl}/api/moderation/reports?status=pending`, {
-    headers: { cookie: moderatorCookie },
+    headers: { cookie: moderatorSessionCookie },
   })
   const moderatorQueuePayload: unknown = await moderatorQueue.json()
   assert.equal(moderatorQueue.status, 200)
@@ -575,7 +686,7 @@ test('discovery and blocking are authenticated, opt-in, and privacy-limited', as
       method: 'PATCH',
       headers: {
         'content-type': 'application/json',
-        cookie: moderatorCookie,
+        cookie: moderatorSessionCookie,
         origin: 'http://localhost:5173',
       },
       body: JSON.stringify({ status: 'deleted' }),
@@ -587,7 +698,7 @@ test('discovery and blocking are authenticated, opt-in, and privacy-limited', as
     method: 'PATCH',
     headers: {
       'content-type': 'application/json',
-      cookie: moderatorCookie,
+      cookie: moderatorSessionCookie,
       origin: 'http://localhost:5173',
     },
     body: JSON.stringify({ status: 'reviewed' }),
@@ -607,7 +718,7 @@ test('discovery and blocking are authenticated, opt-in, and privacy-limited', as
     method: 'PATCH',
     headers: {
       'content-type': 'application/json',
-      cookie: moderatorCookie,
+      cookie: moderatorSessionCookie,
       origin: 'http://localhost:5173',
     },
     body: JSON.stringify({ status: 'action_taken' }),
@@ -617,7 +728,7 @@ test('discovery and blocking are authenticated, opt-in, and privacy-limited', as
     method: 'PATCH',
     headers: {
       'content-type': 'application/json',
-      cookie: moderatorCookie,
+      cookie: moderatorSessionCookie,
       origin: 'http://localhost:5173',
     },
     body: JSON.stringify({ status: 'dismissed' }),
@@ -625,7 +736,7 @@ test('discovery and blocking are authenticated, opt-in, and privacy-limited', as
   assert.equal(updateClosedReport.status, 409)
 
   const filteredQueue = await fetch(`${baseUrl}/api/moderation/reports?status=action_taken`, {
-    headers: { cookie: moderatorCookie },
+    headers: { cookie: moderatorSessionCookie },
   })
   const filteredQueuePayload: unknown = await filteredQueue.json()
   assert.ok(
@@ -639,10 +750,45 @@ test('discovery and blocking are authenticated, opt-in, and privacy-limited', as
       (report) => report.id === queuedReport.id,
     ),
   )
+
+  const nonModeratorDirectory = await fetch(`${baseUrl}/api/moderation/members`, {
+    headers: { cookie: sessionCookie },
+  })
+  assert.equal(nonModeratorDirectory.status, 403)
+  const directoryResponse = await fetch(
+    `${baseUrl}/api/moderation/members?q=moderator%40example.com&page=1`,
+    { headers: { cookie: moderatorSessionCookie } },
+  )
+  const directoryPayload: unknown = await directoryResponse.json()
+  assert.equal(directoryResponse.status, 200)
+  assert.ok(
+    typeof directoryPayload === 'object' &&
+      directoryPayload !== null &&
+      'members' in directoryPayload &&
+      'activity' in directoryPayload,
+  )
+  assert.ok(Array.isArray(directoryPayload.members))
+  assert.equal(directoryPayload.members.length, 1)
+  const [directoryMember] = directoryPayload.members
+  assert.equal(directoryMember.email, 'moderator@example.com')
+  assert.equal(directoryMember.profile.visibility, 'private')
+  assert.ok(!('passwordHash' in directoryMember))
+  assert.ok(!('password_hash' in directoryMember))
+  assert.ok(!('sessionToken' in directoryMember))
+  assert.ok(!('answers' in directoryMember))
+  assert.ok(Array.isArray(directoryPayload.activity))
+  assert.ok(directoryPayload.activity.some(
+    (event: { eventType: string }) => event.eventType === 'account_created',
+  ))
+  const invalidMemberPage = await fetch(`${baseUrl}/api/moderation/members?page=0`, {
+    headers: { cookie: moderatorSessionCookie },
+  })
+  assert.equal(invalidMemberPage.status, 400)
+
   const deleteModeratorAccount = await fetch(`${baseUrl}/api/account`, {
     method: 'DELETE',
     headers: {
-      cookie: moderatorCookie,
+      cookie: moderatorSessionCookie,
       origin: 'http://localhost:5173',
     },
   })

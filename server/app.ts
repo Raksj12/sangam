@@ -13,14 +13,22 @@ import type {
   BlockedMembersResponse,
   MemberReportReason,
   MemberReportResponse,
+  MemberActivityType,
+  MemberActivityEvent,
+  AgeVerificationStatus,
+  ModerationMember,
+  ModerationMembersResponse,
   ModerationReport,
   ModerationReportStatus,
   ModerationReportsResponse,
   ModerationReportStatusResponse,
   MembershipPlansResponse,
+  OnboardingAnswer,
+  OnboardingCompletionResponse,
   PartnerPreferences,
   PartnerPreferencesResponse,
 } from '../shared/api.ts'
+import { onboardingQuestions } from '../shared/onboarding.ts'
 import { membershipPlans } from './data/membership-plans.ts'
 import type { openDatabase } from './db.ts'
 
@@ -38,9 +46,11 @@ interface UserRow {
 interface MemberRow extends UserRow, MemberProfile {
   user_id: string
   discoverable: number
+  onboarding_complete: number
 }
 
 interface ProfileInput {
+  age: number | null
   city: string
   state: string
   education: string
@@ -63,7 +73,7 @@ const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000
 const SCRYPT_OPTIONS = { N: 32_768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 }
 const DUMMY_SALT = Buffer.alloc(16)
 const DUMMY_HASH = Buffer.alloc(64)
-const PROFILE_FIELDS = [
+const PROFILE_TEXT_FIELDS = [
   'city',
   'state',
   'education',
@@ -71,8 +81,8 @@ const PROFILE_FIELDS = [
   'languages',
   'interests',
   'bio',
-] satisfies Array<keyof ProfileInput>
-const PROFILE_FIELD_LIMITS: Record<keyof ProfileInput, number> = {
+] satisfies Array<Exclude<keyof ProfileInput, 'age'>>
+const PROFILE_FIELD_LIMITS: Record<(typeof PROFILE_TEXT_FIELDS)[number], number> = {
   city: 100,
   state: 50,
   education: 120,
@@ -88,6 +98,7 @@ const REPORT_REASONS = [
   'fake_profile',
   'other',
 ] as const satisfies readonly MemberReportReason[]
+const ONBOARDING_QUESTION_IDS = new Set<string>(onboardingQuestions.map(({ id }) => id))
 
 function configuredModeratorEmails(): Set<string> {
   return new Set(
@@ -110,6 +121,35 @@ function isValidEmail(email: string): boolean {
   return email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
 }
 
+function parseOnboardingAnswers(value: unknown): OnboardingAnswer[] | null {
+  if (!Array.isArray(value) || value.length > onboardingQuestions.length) {
+    return null
+  }
+
+  const seen = new Set<string>()
+  const answers: OnboardingAnswer[] = []
+  for (const item of value) {
+    if (
+      !isRecord(item) ||
+      typeof item.questionId !== 'string' ||
+      !ONBOARDING_QUESTION_IDS.has(item.questionId) ||
+      typeof item.answer !== 'string' ||
+      item.answer.length > 1000 ||
+      seen.has(item.questionId)
+    ) {
+      return null
+    }
+
+    seen.add(item.questionId)
+    const answer = item.answer.trim()
+    if (answer) {
+      answers.push({ questionId: item.questionId, answer })
+    }
+  }
+
+  return answers
+}
+
 function hashPassword(password: string, salt: Buffer): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     scrypt(password, salt, 64, SCRYPT_OPTIONS, (error, derivedKey) => {
@@ -124,6 +164,17 @@ function hashPassword(password: string, salt: Buffer): Promise<Buffer> {
 
 function hashSessionToken(token: string): string {
   return createHash('sha256').update(token).digest('hex')
+}
+
+function recordMemberActivity(
+  database: AppDatabase,
+  userId: string,
+  eventType: MemberActivityType,
+  createdAt: string,
+): void {
+  database
+    .prepare('INSERT INTO member_activity (id, user_id, event_type, created_at) VALUES (?, ?, ?, ?)')
+    .run(randomUUID(), userId, eventType, createdAt)
 }
 
 function getCookie(request: Request, name: string): string | null {
@@ -150,7 +201,8 @@ function readMemberAccount(
   const row = database
     .prepare(`
       SELECT users.id, users.email, users.display_name, users.email_verified_at,
-        profiles.user_id, profiles.city, profiles.state, profiles.education,
+        users.onboarding_complete,
+        profiles.user_id, profiles.age, profiles.city, profiles.state, profiles.education,
         profiles.profession, profiles.languages, profiles.interests, profiles.bio,
         profiles.visibility, profiles.discoverable
       FROM users
@@ -168,9 +220,11 @@ function readMemberAccount(
     email: row.email,
     displayName: row.display_name,
     emailVerified: row.email_verified_at !== null,
+    onboardingComplete: row.onboarding_complete === 1,
     isModerator: moderatorEmails.has(row.email.toLowerCase()),
     isDiscoverable: row.discoverable === 1,
     profile: {
+      age: row.age,
       city: row.city,
       state: row.state,
       education: row.education,
@@ -247,6 +301,7 @@ function parseProfileInput(value: unknown): ProfileInput | null {
   }
 
   const profile: ProfileInput = {
+    age: null,
     city: '',
     state: '',
     education: '',
@@ -256,7 +311,17 @@ function parseProfileInput(value: unknown): ProfileInput | null {
     bio: '',
   }
 
-  for (const field of PROFILE_FIELDS) {
+  const ageValue = value.age
+  if (
+    ageValue !== undefined &&
+    ageValue !== null &&
+    (typeof ageValue !== 'number' || !Number.isInteger(ageValue) || ageValue < 18 || ageValue > 100)
+  ) {
+    return null
+  }
+  profile.age = typeof ageValue === 'number' ? ageValue : null
+
+  for (const field of PROFILE_TEXT_FIELDS) {
     const fieldValue = value[field]
     if (typeof fieldValue !== 'string') {
       return null
@@ -438,6 +503,7 @@ export function createApp(database: AppDatabase) {
             VALUES (?, ?, ?, ?)
           `)
           .run(hashSessionToken(sessionToken), userId, expiresAt, now)
+        recordMemberActivity(database, userId, 'account_created', now)
       })
 
       createAccount()
@@ -492,17 +558,22 @@ export function createApp(database: AppDatabase) {
 
       const sessionToken = randomBytes(32).toString('base64url')
       const now = new Date().toISOString()
-      database
-        .prepare(`
-          INSERT INTO sessions (token_hash, user_id, expires_at, created_at)
-          VALUES (?, ?, ?, ?)
-        `)
-        .run(
-          hashSessionToken(sessionToken),
-          user.id,
-          new Date(Date.now() + SESSION_TTL_MS).toISOString(),
-          now,
-        )
+      const createSession = database.transaction(() => {
+        database
+          .prepare(`
+            INSERT INTO sessions (token_hash, user_id, expires_at, created_at)
+            VALUES (?, ?, ?, ?)
+          `)
+          .run(
+            hashSessionToken(sessionToken),
+            user.id,
+            new Date(Date.now() + SESSION_TTL_MS).toISOString(),
+            now,
+          )
+        database.prepare('UPDATE users SET last_login_at = ? WHERE id = ?').run(now, user.id)
+        recordMemberActivity(database, user.id, 'sign_in', now)
+      })
+      createSession()
       const account = readMemberAccount(database, user.id, moderatorEmails)
       if (!account) {
         throw new Error('Authenticated account could not be loaded')
@@ -533,10 +604,67 @@ export function createApp(database: AppDatabase) {
     response.status(200).json({ user })
   })
 
+  app.post('/api/onboarding/complete', (request, response) => {
+    const user = readAuthenticatedAccount(database, request, moderatorEmails)
+    if (!user) {
+      response.status(401).json({ error: 'Sign in to complete your profile.' })
+      return
+    }
+
+    const answers = isRecord(request.body)
+      ? parseOnboardingAnswers(request.body.answers)
+      : null
+    if (!answers) {
+      response.status(400).json({ error: 'Check the getting-to-know-you answers and try again.' })
+      return
+    }
+
+    const missingFields = [
+      user.profile.age === null ? 'age' : '',
+      user.profile.city.trim() ? '' : 'city',
+      user.profile.state.trim() ? '' : 'state',
+      user.profile.education.trim() ? '' : 'education',
+      user.profile.profession.trim() ? '' : 'profession',
+      user.profile.languages.trim() ? '' : 'languages',
+    ].filter(Boolean)
+
+    if (missingFields.length > 0) {
+      response.status(400).json({
+        error: `Complete these profile fields before continuing: ${missingFields.join(', ')}.`,
+        missingFields,
+      })
+      return
+    }
+
+    const now = new Date().toISOString()
+    const saveOnboarding = database.transaction(() => {
+      database.prepare('DELETE FROM member_prompt_answers WHERE user_id = ?').run(user.id)
+      const insertAnswer = database.prepare(`
+        INSERT INTO member_prompt_answers (user_id, question_id, answer, updated_at)
+        VALUES (?, ?, ?, ?)
+      `)
+      for (const answer of answers) {
+        insertAnswer.run(user.id, answer.questionId, answer.answer, now)
+      }
+      database
+        .prepare('UPDATE users SET onboarding_complete = 1 WHERE id = ?')
+        .run(user.id)
+      recordMemberActivity(database, user.id, 'onboarding_completed', now)
+    })
+    saveOnboarding()
+
+    const payload: OnboardingCompletionResponse = { onboardingComplete: true }
+    response.status(200).json(payload)
+  })
+
   app.get('/api/discover', (request, response) => {
     const user = readAuthenticatedAccount(database, request)
     if (!user) {
       response.status(401).json({ error: 'Sign in to discover members.' })
+      return
+    }
+    if (!user.onboardingComplete) {
+      response.status(403).json({ error: 'Complete your profile before exploring Discovery.' })
       return
     }
 
@@ -549,7 +677,7 @@ export function createApp(database: AppDatabase) {
     const searchValues = Array.from({ length: 8 }, () => query)
     const members = database
       .prepare(`
-        SELECT users.id, users.display_name AS displayName, profiles.city, profiles.state,
+        SELECT users.id, users.display_name AS displayName, profiles.age, profiles.city, profiles.state,
           profiles.education, profiles.profession, profiles.languages, profiles.interests,
           profiles.bio
         FROM profiles
@@ -754,6 +882,113 @@ export function createApp(database: AppDatabase) {
     response.status(200).json(payload)
   })
 
+  app.get('/api/moderation/members', (request, response) => {
+    const moderator = isModerator(request)
+    if (!moderator) {
+      response.status(403).json({ error: 'Moderator access is required.' })
+      return
+    }
+
+    const rawQuery = request.query.q
+    const rawPage = request.query.page
+    if (
+      (rawQuery !== undefined && (typeof rawQuery !== 'string' || rawQuery.length > 100)) ||
+      (rawPage !== undefined && (typeof rawPage !== 'string' || !/^\d+$/.test(rawPage)))
+    ) {
+      response.status(400).json({ error: 'Check the member search and page number.' })
+      return
+    }
+    const page = rawPage === undefined ? 1 : Number(rawPage)
+    if (!Number.isSafeInteger(page) || page < 1 || page > 100_000) {
+      response.status(400).json({ error: 'Choose a valid member page.' })
+      return
+    }
+
+    const query = typeof rawQuery === 'string' ? rawQuery.trim() : ''
+    const memberRows = database
+      .prepare(`
+        SELECT users.id, users.email, users.display_name AS displayName,
+          users.created_at AS createdAt, users.last_login_at AS lastLoginAt,
+          users.email_verified_at IS NOT NULL AS emailVerified,
+          users.age_verification_status AS ageVerificationStatus,
+          users.onboarding_complete = 1 AS onboardingComplete,
+          profiles.discoverable = 1 AS isDiscoverable,
+          profiles.age, profiles.city, profiles.state, profiles.education,
+          profiles.profession, profiles.languages, profiles.interests, profiles.bio
+        FROM users
+        JOIN profiles ON profiles.user_id = users.id
+        WHERE (? = '' OR
+          instr(lower(users.email), lower(?)) > 0 OR
+          instr(lower(users.display_name), lower(?)) > 0 OR
+          instr(lower(profiles.city), lower(?)) > 0 OR
+          instr(lower(profiles.state), lower(?)) > 0)
+        ORDER BY users.created_at DESC, users.id DESC
+        LIMIT 51 OFFSET ?
+      `)
+      .all(query, query, query, query, query, (page - 1) * 50) as Array<{
+        id: string
+        email: string
+        displayName: string
+        createdAt: string
+        lastLoginAt: string | null
+        emailVerified: number
+        ageVerificationStatus: AgeVerificationStatus
+        onboardingComplete: number
+        isDiscoverable: number
+        age: number | null
+        city: string
+        state: string
+        education: string
+        profession: string
+        languages: string
+        interests: string
+        bio: string
+      }>
+    const hasMore = memberRows.length > 50
+    const members: ModerationMember[] = memberRows.slice(0, 50).map((row) => ({
+      id: row.id,
+      email: row.email,
+      displayName: row.displayName,
+      createdAt: row.createdAt,
+      lastLoginAt: row.lastLoginAt,
+      emailVerified: row.emailVerified === 1,
+      ageVerificationStatus: row.ageVerificationStatus,
+      onboardingComplete: row.onboardingComplete === 1,
+      isDiscoverable: row.isDiscoverable === 1,
+      profile: {
+        age: row.age,
+        city: row.city,
+        state: row.state,
+        education: row.education,
+        profession: row.profession,
+        languages: row.languages,
+        interests: row.interests,
+        bio: row.bio,
+        visibility: 'private',
+      },
+    }))
+    const memberIds = members.map(({ id }) => id)
+    let activity: MemberActivityEvent[] = []
+    if (memberIds.length > 0) {
+      const placeholders = memberIds.map(() => '?').join(', ')
+      activity = database
+        .prepare(`
+          SELECT member_activity.id, member_activity.user_id AS memberId,
+            users.display_name AS memberName, member_activity.event_type AS eventType,
+            member_activity.created_at AS createdAt
+          FROM member_activity
+          JOIN users ON users.id = member_activity.user_id
+          WHERE member_activity.user_id IN (${placeholders})
+          ORDER BY member_activity.created_at DESC
+          LIMIT 200
+        `)
+        .all(...memberIds) as MemberActivityEvent[]
+    }
+
+    const payload: ModerationMembersResponse = { members, activity, page, hasMore }
+    response.status(200).json(payload)
+  })
+
   app.patch('/api/moderation/reports/:reportId', (request, response) => {
     const moderator = isModerator(request)
     if (!moderator) {
@@ -821,10 +1056,23 @@ export function createApp(database: AppDatabase) {
       response.status(400).json({ error: 'Choose whether your profile can be discovered.' })
       return
     }
+    if (request.body.isDiscoverable && !user.onboardingComplete) {
+      response.status(403).json({ error: 'Complete your profile before enabling Discovery.' })
+      return
+    }
 
+    const now = new Date().toISOString()
     database
       .prepare('UPDATE profiles SET discoverable = ?, updated_at = ? WHERE user_id = ?')
-      .run(Number(request.body.isDiscoverable), new Date().toISOString(), user.id)
+      .run(Number(request.body.isDiscoverable), now, user.id)
+    if (user.isDiscoverable !== request.body.isDiscoverable) {
+      recordMemberActivity(
+        database,
+        user.id,
+        request.body.isDiscoverable ? 'discovery_enabled' : 'discovery_disabled',
+        now,
+      )
+    }
 
     const payload: DiscoverabilityResponse = { isDiscoverable: request.body.isDiscoverable }
     response.status(200).json(payload)
@@ -846,11 +1094,12 @@ export function createApp(database: AppDatabase) {
     database
       .prepare(`
         UPDATE profiles
-        SET city = ?, state = ?, education = ?, profession = ?, languages = ?,
+        SET age = ?, city = ?, state = ?, education = ?, profession = ?, languages = ?,
           interests = ?, bio = ?, updated_at = ?
         WHERE user_id = ?
       `)
       .run(
+        profile.age,
         profile.city,
         profile.state,
         profile.education,
@@ -861,6 +1110,7 @@ export function createApp(database: AppDatabase) {
         new Date().toISOString(),
         user.id,
       )
+    recordMemberActivity(database, user.id, 'profile_updated', new Date().toISOString())
 
     const updatedUser = readMemberAccount(database, user.id)
     if (!updatedUser) {

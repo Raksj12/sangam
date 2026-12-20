@@ -48,6 +48,11 @@ test('existing profiles migrate to private-by-default discovery', () => {
       .get('legacy-user') as { city: string; discoverable: number }
     assert.deepEqual(profile, { city: 'Seattle', discoverable: 0 })
 
+    const account = database
+      .prepare('SELECT onboarding_complete FROM users WHERE id = ?')
+      .get('legacy-user') as { onboarding_complete: number }
+    assert.equal(account.onboarding_complete, 1)
+
     const preferences = database
       .prepare('SELECT age_min, age_max FROM partner_preferences WHERE user_id = ?')
       .get('legacy-user') as { age_min: number; age_max: number }

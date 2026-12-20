@@ -14,11 +14,17 @@ export function openDatabase(fileName: string) {
       password_hash TEXT NOT NULL,
       adult_confirmed INTEGER NOT NULL CHECK (adult_confirmed = 1),
       email_verified_at TEXT,
+      onboarding_complete INTEGER NOT NULL DEFAULT 0 CHECK (onboarding_complete IN (0, 1)),
+      last_login_at TEXT,
+      age_verification_status TEXT NOT NULL DEFAULT 'not_started' CHECK (
+        age_verification_status IN ('not_started', 'pending', 'verified', 'failed')
+      ),
       created_at TEXT NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS profiles (
       user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      age INTEGER CHECK (age IS NULL OR age BETWEEN 18 AND 100),
       city TEXT NOT NULL DEFAULT '',
       state TEXT NOT NULL DEFAULT '',
       education TEXT NOT NULL DEFAULT '',
@@ -83,6 +89,31 @@ export function openDatabase(fileName: string) {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS member_prompt_answers (
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      question_id TEXT NOT NULL,
+      answer TEXT NOT NULL,
+      share_with_discovery INTEGER NOT NULL DEFAULT 0 CHECK (share_with_discovery IN (0, 1)),
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (user_id, question_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS member_activity (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      event_type TEXT NOT NULL CHECK (
+        event_type IN (
+          'account_created',
+          'sign_in',
+          'profile_updated',
+          'onboarding_completed',
+          'discovery_enabled',
+          'discovery_disabled'
+        )
+      ),
+      created_at TEXT NOT NULL
+    );
+
     INSERT OR IGNORE INTO partner_preferences (user_id, updated_at)
     SELECT id, created_at FROM users;
 
@@ -91,11 +122,40 @@ export function openDatabase(fileName: string) {
     CREATE INDEX IF NOT EXISTS member_reports_status_idx ON member_reports(status, created_at);
     CREATE INDEX IF NOT EXISTS moderation_actions_report_idx
     ON moderation_actions(report_id, created_at);
+    CREATE INDEX IF NOT EXISTS member_activity_user_idx
+    ON member_activity(user_id, created_at DESC);
   `)
+
+  const userColumns = database
+    .prepare('PRAGMA table_info(users)')
+    .all() as Array<{ name: string }>
+  if (!userColumns.some((column) => column.name === 'onboarding_complete')) {
+    database.exec(`
+      ALTER TABLE users
+      ADD COLUMN onboarding_complete INTEGER NOT NULL DEFAULT 1
+      CHECK (onboarding_complete IN (0, 1))
+    `)
+  }
+  if (!userColumns.some((column) => column.name === 'last_login_at')) {
+    database.exec('ALTER TABLE users ADD COLUMN last_login_at TEXT')
+  }
+  if (!userColumns.some((column) => column.name === 'age_verification_status')) {
+    database.exec(`
+      ALTER TABLE users
+      ADD COLUMN age_verification_status TEXT NOT NULL DEFAULT 'not_started'
+      CHECK (age_verification_status IN ('not_started', 'pending', 'verified', 'failed'))
+    `)
+  }
 
   const profileColumns = database
     .prepare('PRAGMA table_info(profiles)')
     .all() as Array<{ name: string }>
+  if (!profileColumns.some((column) => column.name === 'age')) {
+    database.exec(`
+      ALTER TABLE profiles
+      ADD COLUMN age INTEGER CHECK (age IS NULL OR age BETWEEN 18 AND 100)
+    `)
+  }
   if (!profileColumns.some((column) => column.name === 'discoverable')) {
     database.exec(`
       ALTER TABLE profiles

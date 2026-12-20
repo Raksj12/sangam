@@ -56,6 +56,10 @@ export function DiscoverPage() {
           navigate('/login', { replace: true })
           return
         }
+        if (requestError instanceof ApiError && requestError.status === 403) {
+          navigate('/onboarding', { replace: true })
+          return
+        }
         console.error('Unable to load discoverable members', requestError)
         setError('We could not load member profiles. Please try again.')
         setIsLoading(false)
@@ -241,6 +245,7 @@ export function DiscoverPage() {
                     </span>
                     <div>
                       <h2>{member.displayName}</h2>
+                      {member.age !== null && <p>{member.age} years old</p>}
                       {location && <p>{location}</p>}
                     </div>
                   </div>

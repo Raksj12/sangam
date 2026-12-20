@@ -12,6 +12,7 @@ export interface MembershipPlansResponse {
 }
 
 export interface MemberProfile {
+  age: number | null
   city: string
   state: string
   education: string
@@ -27,6 +28,7 @@ export interface MemberAccount {
   email: string
   displayName: string
   emailVerified: boolean
+  onboardingComplete: boolean
   isModerator: boolean
   isDiscoverable: boolean
   profile: MemberProfile
@@ -34,6 +36,15 @@ export interface MemberAccount {
 
 export interface MemberAccountResponse {
   user: MemberAccount
+}
+
+export interface OnboardingAnswer {
+  questionId: string
+  answer: string
+}
+
+export interface OnboardingCompletionResponse {
+  onboardingComplete: boolean
 }
 
 export interface MemberProfileResponse {
@@ -55,6 +66,7 @@ export interface PartnerPreferencesResponse {
 export interface DiscoverableMember {
   id: string
   displayName: string
+  age: number | null
   city: string
   state: string
   education: string
@@ -113,6 +125,44 @@ export interface ModerationReport {
 
 export interface ModerationReportsResponse {
   reports: ModerationReport[]
+}
+
+export type AgeVerificationStatus = 'not_started' | 'pending' | 'verified' | 'failed'
+
+export interface ModerationMember {
+  id: string
+  email: string
+  displayName: string
+  createdAt: string
+  lastLoginAt: string | null
+  emailVerified: boolean
+  ageVerificationStatus: AgeVerificationStatus
+  onboardingComplete: boolean
+  isDiscoverable: boolean
+  profile: MemberProfile
+}
+
+export type MemberActivityType =
+  | 'account_created'
+  | 'sign_in'
+  | 'profile_updated'
+  | 'onboarding_completed'
+  | 'discovery_enabled'
+  | 'discovery_disabled'
+
+export interface MemberActivityEvent {
+  id: string
+  memberId: string
+  memberName: string
+  eventType: MemberActivityType
+  createdAt: string
+}
+
+export interface ModerationMembersResponse {
+  members: ModerationMember[]
+  activity: MemberActivityEvent[]
+  page: number
+  hasMore: boolean
 }
 
 export interface ModerationReportStatusResponse {

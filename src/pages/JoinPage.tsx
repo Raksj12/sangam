@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { registerAccount } from '../api/account.ts'
 import { AuthLayout } from '../components/AuthLayout.tsx'
+import { PasswordField } from '../components/PasswordField.tsx'
 
 export function JoinPage() {
   const navigate = useNavigate()
@@ -19,7 +20,7 @@ export function JoinPage() {
 
     try {
       await registerAccount({ displayName, email, password, isAdult })
-      navigate('/member', { replace: true })
+      navigate('/onboarding', { replace: true })
     } catch (requestError) {
       setError(
         requestError instanceof Error
@@ -64,21 +65,17 @@ export function JoinPage() {
             value={email}
           />
         </div>
-        <div className="auth-field">
-          <label htmlFor="join-password">Password</label>
-          <input
-            id="join-password"
-            autoComplete="new-password"
-            maxLength={128}
-            minLength={12}
-            name="password"
-            onChange={(event) => setPassword(event.currentTarget.value)}
-            required
-            type="password"
-            value={password}
-          />
-          <p className="auth-hint">Use at least 12 characters. Avoid reusing a password from another site.</p>
-        </div>
+        <PasswordField
+          autoComplete="new-password"
+          id="join-password"
+          label="Password"
+          maxLength={128}
+          minLength={12}
+          onChange={setPassword}
+          required
+          showStrength
+          value={password}
+        />
         <label className="adult-confirmation" htmlFor="adult-confirmation">
           <input
             id="adult-confirmation"

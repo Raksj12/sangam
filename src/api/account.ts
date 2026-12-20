@@ -1,6 +1,7 @@
 import type {
   BlockedMember,
   BlockedMembersResponse,
+  AgeVerificationStatus,
   DiscoverableMember,
   DiscoverableMembersResponse,
   DiscoverabilityResponse,
@@ -8,7 +9,12 @@ import type {
   MemberProfile,
   MemberReportReason,
   MemberReportResponse,
+  OnboardingAnswer,
+  OnboardingCompletionResponse,
   ModerationReport,
+  ModerationMember,
+  ModerationMembersResponse,
+  MemberActivityEvent,
   ModerationReportStatus,
   ModerationReportStatusResponse,
   ModerationReportsResponse,
@@ -53,6 +59,8 @@ async function request(path: string, init?: RequestInit): Promise<unknown> {
 function isMemberProfile(value: unknown): value is MemberProfile {
   return (
     isRecord(value) &&
+    (value.age === null ||
+      (typeof value.age === 'number' && Number.isInteger(value.age) && value.age >= 18 && value.age <= 100)) &&
     typeof value.city === 'string' &&
     typeof value.state === 'string' &&
     typeof value.education === 'string' &&
@@ -72,6 +80,7 @@ function readMemberAccount(payload: unknown): MemberAccount {
     typeof payload.user.email !== 'string' ||
     typeof payload.user.displayName !== 'string' ||
     typeof payload.user.emailVerified !== 'boolean' ||
+    typeof payload.user.onboardingComplete !== 'boolean' ||
     typeof payload.user.isModerator !== 'boolean' ||
     typeof payload.user.isDiscoverable !== 'boolean' ||
     !isMemberProfile(payload.user.profile)
@@ -84,6 +93,7 @@ function readMemberAccount(payload: unknown): MemberAccount {
     email: payload.user.email,
     displayName: payload.user.displayName,
     emailVerified: payload.user.emailVerified,
+    onboardingComplete: payload.user.onboardingComplete,
     isModerator: payload.user.isModerator,
     isDiscoverable: payload.user.isDiscoverable,
     profile: payload.user.profile,
@@ -131,6 +141,20 @@ export async function saveMemberProfile(profile: Omit<MemberProfile, 'visibility
   return payload.profile
 }
 
+export async function completeOnboarding(
+  answers: OnboardingAnswer[],
+): Promise<OnboardingCompletionResponse> {
+  const payload = await request('/api/onboarding/complete', {
+    method: 'POST',
+    body: JSON.stringify({ answers }),
+  })
+
+  if (!isRecord(payload) || payload.onboardingComplete !== true) {
+    throw new Error('The onboarding API returned an invalid response.')
+  }
+  return { onboardingComplete: true }
+}
+
 function isPartnerPreferences(value: unknown): value is PartnerPreferences {
   return (
     isRecord(value) &&
@@ -169,6 +193,8 @@ function isDiscoverableMember(value: unknown): value is DiscoverableMember {
     isRecord(value) &&
     typeof value.id === 'string' &&
     typeof value.displayName === 'string' &&
+    (value.age === null ||
+      (typeof value.age === 'number' && Number.isInteger(value.age) && value.age >= 18 && value.age <= 100)) &&
     typeof value.city === 'string' &&
     typeof value.state === 'string' &&
     typeof value.education === 'string' &&
@@ -287,6 +313,74 @@ export async function getModerationReports(status?: ModerationReportStatus): Pro
     throw new Error('The moderation API returned an invalid response.')
   }
   return { reports: payload.reports }
+}
+
+function isAgeVerificationStatus(value: unknown): value is AgeVerificationStatus {
+  return ['not_started', 'pending', 'verified', 'failed'].includes(String(value))
+}
+
+function isModerationMember(value: unknown): value is ModerationMember {
+  return (
+    isRecord(value) &&
+    typeof value.id === 'string' &&
+    typeof value.email === 'string' &&
+    typeof value.displayName === 'string' &&
+    typeof value.createdAt === 'string' &&
+    (value.lastLoginAt === null || typeof value.lastLoginAt === 'string') &&
+    typeof value.emailVerified === 'boolean' &&
+    isAgeVerificationStatus(value.ageVerificationStatus) &&
+    typeof value.onboardingComplete === 'boolean' &&
+    typeof value.isDiscoverable === 'boolean' &&
+    isMemberProfile(value.profile)
+  )
+}
+
+function isMemberActivityEvent(value: unknown): value is MemberActivityEvent {
+  return (
+    isRecord(value) &&
+    typeof value.id === 'string' &&
+    typeof value.memberId === 'string' &&
+    typeof value.memberName === 'string' &&
+    typeof value.createdAt === 'string' &&
+    typeof value.eventType === 'string' &&
+    [
+      'account_created',
+      'sign_in',
+      'profile_updated',
+      'onboarding_completed',
+      'discovery_enabled',
+      'discovery_disabled',
+    ].includes(value.eventType)
+  )
+}
+
+export async function getModerationMembers(
+  query = '',
+  page = 1,
+): Promise<ModerationMembersResponse> {
+  const search = new URLSearchParams()
+  if (query.trim()) {
+    search.set('q', query.trim())
+  }
+  search.set('page', String(page))
+  const payload = await request(`/api/moderation/members?${search.toString()}`)
+  if (
+    !isRecord(payload) ||
+    !Array.isArray(payload.members) ||
+    !payload.members.every(isModerationMember) ||
+    !Array.isArray(payload.activity) ||
+    !payload.activity.every(isMemberActivityEvent) ||
+    typeof payload.page !== 'number' ||
+    typeof payload.hasMore !== 'boolean'
+  ) {
+    throw new Error('The member administration API returned an invalid response.')
+  }
+  return {
+    members: payload.members,
+    activity: payload.activity,
+    page: payload.page,
+    hasMore: payload.hasMore,
+  }
 }
 
 export async function updateModerationReport(
