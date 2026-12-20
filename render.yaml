@@ -1,4 +1,4 @@
-i services:
+services:
   - type: web
     name: sangam
     runtime: node
