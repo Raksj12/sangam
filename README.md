@@ -13,9 +13,9 @@ npm run dev
 
 ## Deploy and install on iPhone
 
-Render is the recommended hosting route for a free test deployment because one Node service can serve both the PWA and its API on the same HTTPS origin. The included `render.yaml` configures a free web service. Render free services sleep after 15 minutes without traffic, and their filesystem is ephemeral; local SQLite data can be lost when the service sleeps, restarts, or redeploys. Use only synthetic test accounts and data. See [Render's free-instance limits](https://render.com/docs/free) before deploying.
+Render is the recommended hosting route for a free test deployment because one Node service can serve both the PWA and its API on the same HTTPS origin. The included `render.yaml` configures a free web service and sets `APP_ORIGIN` for the deployed URL so same-origin mutation checks work. If the Render URL changes, update `APP_ORIGIN` to match. Render free services sleep after 15 minutes without traffic, and their filesystem is ephemeral; local SQLite data can be lost when the service sleeps, restarts, or redeploys. Use only synthetic test accounts and data. See [Render's free-instance limits](https://render.com/docs/free) before deploying.
 
-In Render, create a **Blueprint** from a GitHub repository containing this project, review the plan and environment variables, then deploy. Render will provide the public HTTPS URL. The GitHub repository currently shared for this project contains only a README; the application source and this deployment configuration must be added to it before Render can deploy it. Do not upload real member data; this app is still a development foundation, not ready for public launch.
+In Render, create a **Blueprint** from a GitHub repository containing this project, review the plan and environment variables, then deploy. Render will provide the public HTTPS URL. Do not upload real member data; this app is still a development foundation, not ready for public launch.
 
 After deployment, open the Render URL in iPhone Safari, tap **Share**, then **Add to Home Screen**. The app opens standalone and caches the static app shell for offline startup; account and API functions require a network connection. API responses and member data are never cached by the service worker. This is an installable web app, not an App Store binary.
 
